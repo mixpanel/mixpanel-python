@@ -14,7 +14,6 @@ Analytics updates. :class:`~.Consumer` and :class:`~.BufferedConsumer` allow
 callers to customize the IO characteristics of their tracking.
 """
 
-import copy
 import datetime
 import json
 import logging
@@ -38,7 +37,6 @@ from .identity import (
     _require_matches_combined_distinct_id,
     _require_no_pipe,
     _same_id,
-    _validate_company_id,
 )
 
 __version__ = "5.5.0"
@@ -129,9 +127,9 @@ class Mixpanel:
     ``people_track_charge`` and ``people_clear_charges`` raise
     :class:`~.UnsupportedOperationError`, while
     ``people_set`` and its siblings address a profile from an identity without
-    needing a distinct id. Group profile updates require a known company,
-    either through :meth:`for_company` or a ``$company_id`` in ``meta``, and
-    raise :class:`~.CompanyRequiredError` otherwise.
+    needing a distinct id. Group profile updates require a company, passed as
+    ``meta={'$company_id': company_id}`` on each call, and raise
+    :class:`~.CompanyRequiredError` otherwise.
 
     Events are sent identically in both modes, and so are group profile
     updates that are valid in both.
@@ -153,10 +151,6 @@ class Mixpanel:
         self._token = token
         self._credentials = credentials
         self._hierarchical_groups = hierarchical_groups
-        self._company_id = None
-        # A client returned by for_company shares its parent's flag providers,
-        # so only the parent shuts them down.
-        self._owns_flag_providers = True
 
         # Warn if credentials are provided but won't be used due to custom consumer
         if consumer is not None and credentials is not None:
@@ -191,48 +185,6 @@ class Mixpanel:
                 credentials,
                 hierarchical_groups=hierarchical_groups,
             )
-
-    def for_company(self, company_id):
-        """Return a client that adds ``$company_id`` to every group profile update.
-
-        :param company_id: the id of the top-level company, sent as a string
-        :type company_id: str or int
-        :raises ValueError: if ``company_id`` is empty, only whitespace or
-            None, or not a string or an integer, or on a hierarchical groups
-            client contains ``|``
-
-        Hierarchical groups projects require ``$company_id`` on every
-        ``/groups`` write, including the company's own profile and user
-        profiles::
-
-            acme = mp.for_company('acme')
-            acme.company_set(company_properties)
-            acme.group_set('department', 'finance', department_properties)
-
-        ``for_company`` is meant for writes that carry no identity: the
-        company's own profile and custom group profiles. Send events and user
-        profiles with a :class:`~.MixpanelIdentity` that names the company.
-        Events from a bound client don't add the bound company.
-
-        The ``company_*`` methods update the bound company's own profile: each
-        is the matching ``group_*`` method with ``('$company_id', company_id)``.
-
-        The returned client shares this client's consumer, serializer and flag
-        providers, and leaves shutting the providers down to this client; this
-        client is unchanged. The bound company is sent as a
-        top-level ``$company_id`` and wins over a ``$company_id`` in ``meta``.
-        User profile updates made with a :class:`~.MixpanelIdentity` use the
-        identity's own company and do not need a bound company; an identity
-        without a company uses the bound company, and a bound client raises
-        ``ValueError`` for a user from another company.
-        """
-        _validate_company_id(company_id)
-        if self._hierarchical_groups:
-            _require_no_pipe("company_id", company_id)
-        bound = copy.copy(self)
-        bound._company_id = company_id  # noqa: SLF001
-        bound._owns_flag_providers = False  # noqa: SLF001
-        return bound
 
     def _require_identity_matches_project(self, identity):
         """Reject an identity that this client's project would mis-attribute.
@@ -574,8 +526,8 @@ class Mixpanel:
         ``distinct_id``, updates that profile through ``/engage``. On a
         hierarchical groups client, nothing is sent to ``/engage``: an
         identity with a user id and no distinct id updates the ``$user_id``
-        group profile within the identity's company (or else the bound
-        company, or else the ``$company_id`` in ``meta``) through ``/groups``,
+        group profile within the identity's company (or else the
+        ``$company_id`` in ``meta``) through ``/groups``,
         and so does a distinct id of the form ``$company:{company}|$user:{user}``,
         which is parsed into that company and user. Any other distinct id
         raises ``ValueError``. The same applies to ``people_set_once``,
@@ -587,7 +539,7 @@ class Mixpanel:
         :raises ValueError: if a :class:`~.MixpanelIdentity` or distinct id
             cannot identify a profile on this project
         :raises CompanyRequiredError: if an identity names a user but no
-            company is known
+            company is given
         """
         return self._profile_update(distinct_id, "$set", properties, meta or {})
 
@@ -806,7 +758,6 @@ class Mixpanel:
             )
             raise ValueError(msg)
         company_id, user_id = parsed
-        self._require_bound_company(company_id, repr(distinct_id))
         # The distinct id names the profile, so identity keys in the message or
         # meta may only repeat it, never retarget the update to another profile.
         sources = (message, meta or {})
@@ -828,20 +779,6 @@ class Mixpanel:
             _unsupported_people_operation,
             user_profile=True,
         )
-
-    def _require_bound_company(self, company_id, described):
-        """Refuse a user from another company on a client bound with for_company."""
-        if (
-            company_id is not None
-            and self._company_id is not None
-            and str(company_id) != str(self._company_id)
-        ):
-            msg = (
-                f"This client is bound to company {self._company_id!r}, but "
-                f"{described} belongs to company {company_id!r}. Update the user "
-                "through a client for that company, or one without for_company."
-            )
-            raise ValueError(msg)
 
     def _require_distinct_id(self, distinct_id, operation, method):
         """Refuse a people operation that has no hierarchical groups form."""
@@ -892,18 +829,14 @@ class Mixpanel:
         if identity.user_id is None:
             msg = (
                 f"User profile updates require a user id, and {identity!r} has "
-                "none. Use for_company(company_id).company_set(properties) to "
-                "update the company's profile."
+                "none. Use group_set('$company_id', company_id, properties, "
+                "meta={'$company_id': company_id}) to update the company's profile."
             )
             raise ValueError(msg)
         # A hierarchical groups user profile is the $user_id group profile within
-        # the identity's company, so a bound client only checks that it matches.
-        # An identity without a company uses the bound company. Either wins over
-        # a $company_id in meta.
-        self._require_bound_company(identity.company_id, repr(identity))
+        # the identity's company, which wins over a $company_id in meta. An
+        # identity without a company uses the $company_id in meta.
         company_id = identity.company_id
-        if company_id is None:
-            company_id = self._company_id
         if meta and "$distinct_id" in meta:
             # It repeats the identity's (absent) distinct id, which is never sent.
             meta = {key: value for key, value in meta.items() if key != "$distinct_id"}
@@ -1032,88 +965,6 @@ class Mixpanel:
             meta=meta or None,
         )
 
-    def _bound_company_id(self, method):
-        """Return the bound company, or raise :class:`~.CompanyRequiredError`."""
-        if self._company_id is None:
-            msg = (
-                "Company profile updates require a company. Use "
-                f"for_company(company_id) to send them. Nothing sent for {method}"
-            )
-            raise CompanyRequiredError(msg)
-        return str(self._company_id)
-
-    def company_set(self, properties, meta=None):
-        """Set properties of the bound company's profile.
-
-        :param dict properties: properties to set
-        :param dict meta: overrides Mixpanel special properties. (See also `Mixpanel.people_set`.)
-        :raises CompanyRequiredError: if no company is bound with :meth:`for_company`
-
-        The same as :meth:`group_set` with ``('$company_id', company_id)``::
-
-            mp.for_company('acme').company_set({'tier': 'enterprise'})
-        """
-        company_id = self._bound_company_id("company_set")
-        return self.group_set("$company_id", company_id, properties, meta=meta)
-
-    def company_set_once(self, properties, meta=None):
-        """Set properties of the bound company's profile if they are not already set.
-
-        :param dict properties: properties to set
-        :raises CompanyRequiredError: if no company is bound with :meth:`for_company`
-
-        The same as :meth:`group_set_once` with ``('$company_id', company_id)``.
-        """
-        company_id = self._bound_company_id("company_set_once")
-        return self.group_set_once("$company_id", company_id, properties, meta=meta)
-
-    def company_union(self, properties, meta=None):
-        """Merge the values of a list associated with a property of the bound company.
-
-        :param dict properties: properties to merge
-        :raises CompanyRequiredError: if no company is bound with :meth:`for_company`
-
-        The same as :meth:`group_union` with ``('$company_id', company_id)``::
-
-            mp.for_company('acme').company_union({'Items': ['Super Arm', 'Fire Storm']})
-        """
-        company_id = self._bound_company_id("company_union")
-        return self.group_union("$company_id", company_id, properties, meta=meta)
-
-    def company_unset(self, properties, meta=None):
-        """Permanently remove properties from the bound company's profile.
-
-        :param list properties: property names to remove
-        :raises CompanyRequiredError: if no company is bound with :meth:`for_company`
-
-        The same as :meth:`group_unset` with ``('$company_id', company_id)``.
-        """
-        company_id = self._bound_company_id("company_unset")
-        return self.group_unset("$company_id", company_id, properties, meta=meta)
-
-    def company_remove(self, properties, meta=None):
-        """Permanently remove a value from a list property of the bound company.
-
-        :param dict properties: properties to remove
-        :raises CompanyRequiredError: if no company is bound with :meth:`for_company`
-
-        The same as :meth:`group_remove` with ``('$company_id', company_id)``::
-
-            mp.for_company('acme').company_remove({'Items': 'Super Arm'})
-        """
-        company_id = self._bound_company_id("company_remove")
-        return self.group_remove("$company_id", company_id, properties, meta=meta)
-
-    def company_delete(self, meta=None):
-        """Permanently delete the bound company's profile.
-
-        :raises CompanyRequiredError: if no company is bound with :meth:`for_company`
-
-        The same as :meth:`group_delete` with ``('$company_id', company_id)``.
-        """
-        company_id = self._bound_company_id("company_delete")
-        return self.group_delete("$company_id", company_id, meta=meta)
-
     def group_update(self, message, meta=None):
         """Send a generic group profile update.
 
@@ -1124,27 +975,28 @@ class Mixpanel:
         want to use very new or experimental features, but
         please use the other ``group_*`` methods where possible.
 
-        On a client returned by :meth:`for_company`, the bound company is sent
-        as a top-level ``$company_id``.
+        On a hierarchical groups client, pass the company on each call as
+        ``meta={'$company_id': company_id}``; it is sent as a top-level
+        ``$company_id``. A company's own profile states the company twice::
+
+            mp.group_set('team', 'eng', properties, meta={'$company_id': 'acme'})
+            mp.group_set('$company_id', 'acme', properties, meta={'$company_id': 'acme'})
 
         :raises UnsupportedOperationError: on a hierarchical groups client, if
             ``message`` or ``meta`` carries an operation other than ``$set``,
             ``$set_once``, ``$unset``, ``$union``, ``$remove`` or ``$delete``
-        :raises CompanyRequiredError: on a hierarchical groups client, if no
-            company is bound with :meth:`for_company` and neither ``message``
-            nor ``meta`` carries a ``$company_id``
+        :raises CompanyRequiredError: on a hierarchical groups client, if
+            neither ``message`` nor ``meta`` carries a ``$company_id``
         :raises ValueError: on a hierarchical groups client, if the
             ``$group_key`` is ``$company_id`` and the ``$group_id`` differs
-            from the company (the bound company, else the ``$company_id`` in
-            ``message`` or ``meta``), since that company's profile would be
+            from the ``$company_id`` in ``message`` or ``meta``, since that
+            company's profile would be
             updated instead, or if ``message`` or ``meta`` carries
             ``$distinct_id`` or ``$ignore_alias``, which ``/groups`` rejects
 
         .. _`group profiles documentation`: https://developer.mixpanel.com/reference/group-profiles
         """
-        self._send_group_update(
-            message, meta, self._company_id, _unsupported_group_operation
-        )
+        self._send_group_update(message, meta, None, _unsupported_group_operation)
 
     def _send_group_update(
         self, message, meta, company_id, unsupported_error, *, user_profile=False
@@ -1186,9 +1038,9 @@ class Mixpanel:
             if company not in (None, "") and str(company) != str(group_id):
                 msg = (
                     f"Group $company_id={group_id!r} does not match company "
-                    f"{company!r}. A company profile is updated through "
-                    f"for_company({group_id!r}).company_set and the other "
-                    "company_* methods. Nothing sent"
+                    f"{company!r}. A company profile is updated by passing the "
+                    "same company as the group id and as "
+                    "meta={'$company_id': company_id}. Nothing sent"
                 )
                 raise ValueError(msg)
         # $company_id must be top-level, not inside the operation payload
@@ -1201,8 +1053,6 @@ class Mixpanel:
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
-        if not self._owns_flag_providers:
-            return
         if self._local_flags_provider is not None:
             self._local_flags_provider.__exit__(exc_type, exc_val, exc_tb)
         if self._remote_flags_provider is not None:
@@ -1212,8 +1062,6 @@ class Mixpanel:
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
-        if not self._owns_flag_providers:
-            return
         if self._local_flags_provider is not None:
             await self._local_flags_provider.__aexit__(exc_type, exc_val, exc_tb)
         if self._remote_flags_provider is not None:
@@ -1294,7 +1142,8 @@ def _require_given_company(company_id, message):
     if company_id in (None, ""):
         msg = (
             "Group profile updates for hierarchical groups projects require a "
-            "company. Use for_company(company_id) to send them. Nothing sent for "
+            "company. Pass meta={'$company_id': company_id} to send them. Nothing "
+            "sent for "
             f"group {message.get('$group_key')}={message.get('$group_id')}"
         )
         raise CompanyRequiredError(msg)
@@ -1339,9 +1188,7 @@ class UnsupportedOperationError(ValueError):
 class CompanyRequiredError(ValueError):
     """Raised for a hierarchical groups group profile update with no company.
 
-    Use :meth:`Mixpanel.for_company`, or pass ``$company_id`` in ``meta``.
-    Also raised by the ``company_*`` methods on a client without a bound
-    company.
+    Pass the company on the call as ``meta={'$company_id': company_id}``.
     """
 
 

@@ -6,7 +6,7 @@ import decimal
 import json
 import re
 import time
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 from urllib import parse as urllib_parse
 
 import pytest
@@ -1231,24 +1231,6 @@ class TestHierarchicalGroups:
             assert message["$group_key"] == "$user_id"
             assert message["$group_id"] == "user_123"
 
-    def test_identity_from_the_bound_company_is_accepted(self):
-        self.hg.for_company("acme").people_set(
-            mixpanel.MixpanelIdentity(user_id="user_123", company_id="acme"),
-            {"role": "admin"},
-        )
-
-        assert self.last_message()["$company_id"] == "acme"
-
-    def test_identity_from_another_company_is_refused_on_a_bound_client(self):
-        with pytest.raises(ValueError, match="bound to company 'other'"):
-            self.hg.for_company("other").people_set(
-                mixpanel.MixpanelIdentity(user_id="user_123", company_id="acme"),
-                {"role": "admin"},
-            )
-        with pytest.raises(ValueError, match="belongs to company 'acme'"):
-            self.hg.for_company("other").people_set(self.COMBINED_ID, {"role": "admin"})
-        assert self.consumer.log == []
-
     def test_identity_profile_uses_company_id_meta_when_identity_has_no_company(self):
         identity = mixpanel.MixpanelIdentity(user_id="user_123")
 
@@ -1258,20 +1240,20 @@ class TestHierarchicalGroups:
         assert message["$company_id"] == "acme"
         assert message["$group_id"] == "user_123"
 
-        with pytest.raises(mixpanel.CompanyRequiredError):
-            self.hg.people_set(identity, {"role": "admin"})
-
-    def test_identity_without_company_uses_the_bound_company(self):
-        acme = self.hg.for_company("acme")
+    def test_user_only_identity_without_company_is_rejected(self):
         identity = mixpanel.MixpanelIdentity(user_id="user_123")
-
-        acme.people_set(identity, {"role": "admin"})
-        acme.people_set(identity, {"role": "admin"}, meta={"$company_id": "other"})
-
-        for _, message in self.consumer.log:
-            assert message["$group_key"] == "$user_id"
-            assert message["$group_id"] == "user_123"
-            assert message["$company_id"] == "acme"
+        calls = [
+            lambda: self.hg.people_set(identity, {"role": "admin"}),
+            lambda: self.hg.people_set_once(identity, {"role": "admin"}),
+            lambda: self.hg.people_union(identity, {"tags": ["a"]}),
+            lambda: self.hg.people_remove(identity, {"tags": "a"}),
+            lambda: self.hg.people_unset(identity, ["role"]),
+            lambda: self.hg.people_delete(identity),
+        ]
+        for call in calls:
+            with pytest.raises(mixpanel.CompanyRequiredError):
+                call()
+        assert self.consumer.log == []
 
     def test_identity_company_wins_over_company_id_meta(self):
         self.hg.people_set(
@@ -1307,11 +1289,13 @@ class TestHierarchicalGroups:
         meta = {"$add": {"seats": 1}}
         error = mixpanel.UnsupportedOperationError
         with pytest.raises(error, match=re.escape("$add")):
-            self.hg.for_company("acme").group_set(
-                "department", "finance", {"a": 1}, meta=meta
+            self.hg.group_set(
+                "department", "finance", {"a": 1}, meta={"$company_id": "acme", **meta}
             )
         with pytest.raises(error, match=re.escape("$add")):
-            self.hg.for_company("acme").company_set({"a": 1}, meta=meta)
+            self.hg.group_set(
+                "$company_id", "acme", {"a": 1}, meta={"$company_id": "acme", **meta}
+            )
         with pytest.raises(error, match=re.escape("$add")):
             self.hg.people_set(identity, {"a": 1}, meta=meta)
         with pytest.raises(error, match=re.escape("$add")):
@@ -1354,7 +1338,7 @@ class TestHierarchicalGroups:
         )
 
     def test_company_only_identity_profile_update_is_rejected(self):
-        with pytest.raises(ValueError, match="company_set") as excinfo:
+        with pytest.raises(ValueError, match="group_set") as excinfo:
             self.hg.people_set(
                 mixpanel.MixpanelIdentity(company_id="acme"), {"tier": "ent"}
             )
@@ -1362,9 +1346,12 @@ class TestHierarchicalGroups:
 
     # Group profiles
 
-    def test_for_company_adds_top_level_company_id(self):
-        self.hg.for_company("acme").group_set(
-            "department", "finance", {"plan": "enterprise"}
+    def test_explicit_company_adds_top_level_company_id(self):
+        self.hg.group_set(
+            "department",
+            "finance",
+            {"plan": "enterprise"},
+            meta={"$company_id": "acme"},
         )
 
         message = self.last_message()
@@ -1373,38 +1360,29 @@ class TestHierarchicalGroups:
         assert message["$group_id"] == "finance"
         assert "$company_id" not in message["$set"]
 
-    def test_for_company_returns_a_new_client_sharing_the_consumer(self):
-        acme = self.hg.for_company("acme")
-
-        assert acme is not self.hg
-        assert acme._consumer is self.hg._consumer
-        assert acme._serializer is self.hg._serializer
-        with pytest.raises(mixpanel.CompanyRequiredError):
-            self.hg.group_set("department", "finance", {"plan": "x"})
-
     def test_user_and_company_profiles_have_bare_group_ids(self):
-        acme = self.hg.for_company("acme")
+        meta = {"$company_id": "acme"}
 
-        acme.group_set("$user_id", "user_123", {"role": "admin"})
+        self.hg.group_set("$user_id", "user_123", {"role": "admin"}, meta=meta)
         user = self.last_message()
         assert user["$group_key"] == "$user_id"
         assert user["$group_id"] == "user_123"
         assert user["$company_id"] == "acme"
 
-        acme.group_set("$company_id", "acme", {"tier": "ent"})
+        self.hg.group_set("$company_id", "acme", {"tier": "ent"}, meta=meta)
         company = self.last_message()
         assert company["$group_key"] == "$company_id"
         assert company["$group_id"] == "acme"
         assert company["$company_id"] == "acme"
 
     def test_every_group_operation_carries_company(self):
-        acme = self.hg.for_company("acme")
-        acme.group_set("department", "finance", {"plan": "enterprise"})
-        acme.group_set_once("department", "finance", {"plan": "enterprise"})
-        acme.group_delete("department", "finance")
-        acme.group_remove("department", "finance", {"tags": "a"})
-        acme.group_union("department", "finance", {"tags": ["a"]})
-        acme.group_unset("department", "finance", ["plan"])
+        hg, meta = self.hg, {"$company_id": "acme"}
+        hg.group_set("department", "finance", {"plan": "enterprise"}, meta=meta)
+        hg.group_set_once("department", "finance", {"plan": "enterprise"}, meta=meta)
+        hg.group_delete("department", "finance", meta=meta)
+        hg.group_remove("department", "finance", {"tags": "a"}, meta=meta)
+        hg.group_union("department", "finance", {"tags": ["a"]}, meta=meta)
+        hg.group_unset("department", "finance", ["plan"], meta=meta)
 
         assert len(self.consumer.log) == 6
         for endpoint, message in self.consumer.log:
@@ -1412,113 +1390,69 @@ class TestHierarchicalGroups:
             assert message["$company_id"] == "acme"
 
     def test_hierarchical_group_without_company_is_rejected(self):
-        with pytest.raises(mixpanel.CompanyRequiredError, match="for_company"):
-            self.hg.group_set("department", "finance", {"plan": "enterprise"})
-        with pytest.raises(mixpanel.CompanyRequiredError, match="for_company"):
-            self.hg.group_update(
-                {"$group_key": "department", "$group_id": "finance", "$set": {}}
-            )
-        assert self.consumer.log == []
-
-    @pytest.mark.parametrize("client", ["hg", "legacy"])
-    def test_company_methods_match_group_methods(self, client):
-        acme = getattr(self, client).for_company("acme")
-        meta = {"$ip": "1.2.3.4", "$ignore_time": True}
-        pairs = [
-            (
-                lambda: acme.company_set({"tier": "ent"}),
-                lambda: acme.group_set("$company_id", "acme", {"tier": "ent"}),
-            ),
-            (
-                lambda: acme.company_set({"tier": "ent"}, meta=meta),
-                lambda: acme.group_set(
-                    "$company_id", "acme", {"tier": "ent"}, meta=meta
-                ),
-            ),
-            (
-                lambda: acme.company_set_once({"first": "x"}, meta=meta),
-                lambda: acme.group_set_once(
-                    "$company_id", "acme", {"first": "x"}, meta=meta
-                ),
-            ),
-            (
-                lambda: acme.company_union({"tags": ["a"]}, meta=meta),
-                lambda: acme.group_union(
-                    "$company_id", "acme", {"tags": ["a"]}, meta=meta
-                ),
-            ),
-            (
-                lambda: acme.company_remove({"tags": "a"}),
-                lambda: acme.group_remove("$company_id", "acme", {"tags": "a"}),
-            ),
-            (
-                lambda: acme.company_unset(["tier", "plan"], meta=meta),
-                lambda: acme.group_unset(
-                    "$company_id", "acme", ["tier", "plan"], meta=meta
-                ),
-            ),
-            (
-                lambda: acme.company_unset(["tier"]),
-                lambda: acme.group_unset("$company_id", "acme", ["tier"]),
-            ),
-            (
-                lambda: acme.company_delete(meta=meta),
-                lambda: acme.group_delete("$company_id", "acme", meta=meta),
-            ),
-            (
-                acme.company_delete,
-                lambda: acme.group_delete("$company_id", "acme"),
-            ),
-        ]
-        for company_call, group_call in pairs:
-            company_call()
-            group_call()
-
-        log = self.consumer.log
-        assert len(log) == len(pairs) * 2
-        for company, group in zip(log[::2], log[1::2]):
-            assert company == group
-            assert company[0] == "groups"
-            assert company[1]["$group_key"] == "$company_id"
-            assert company[1]["$group_id"] == "acme"
-            assert company[1]["$company_id"] == "acme"
-
-    @pytest.mark.parametrize("client", ["hg", "legacy"])
-    def test_company_methods_require_a_bound_company(self, client):
-        mp = getattr(self, client)
+        how = re.escape("meta={'$company_id': company_id}")
         calls = [
-            lambda: mp.company_set({"tier": "ent"}),
-            lambda: mp.company_set_once({"tier": "ent"}),
-            lambda: mp.company_union({"tags": ["a"]}),
-            lambda: mp.company_remove({"tags": "a"}),
-            lambda: mp.company_unset(["tier"]),
-            mp.company_delete,
+            lambda: self.hg.group_set("department", "finance", {"plan": "enterprise"}),
+            lambda: self.hg.group_set_once("department", "finance", {"plan": "x"}),
+            lambda: self.hg.group_union("department", "finance", {"tags": ["a"]}),
+            lambda: self.hg.group_remove("department", "finance", {"tags": "a"}),
+            lambda: self.hg.group_unset("department", "finance", ["plan"]),
+            lambda: self.hg.group_delete("department", "finance"),
+            lambda: self.hg.group_update(
+                {"$group_key": "department", "$group_id": "finance", "$set": {}}
+            ),
         ]
         for call in calls:
-            with pytest.raises(
-                mixpanel.CompanyRequiredError,
-                match=re.escape("for_company(company_id)"),
-            ):
+            with pytest.raises(mixpanel.CompanyRequiredError, match=how):
                 call()
         assert self.consumer.log == []
 
-    def test_company_methods_target_the_bound_company(self):
-        self.hg.for_company("acme").for_company("other").company_set({"a": 1})
+    def test_company_profile_states_the_company_twice(self):
+        self.hg.group_set(
+            "$company_id", "acme", {"tier": "ent"}, meta={"$company_id": "acme"}
+        )
 
-        message = self.last_message()
-        assert message["$group_id"] == "other"
-        assert message["$company_id"] == "other"
+        assert self.last() == (
+            "groups",
+            {
+                "$token": self.TOKEN,
+                "$time": 1000.1,
+                "$group_key": "$company_id",
+                "$group_id": "acme",
+                "$set": {"tier": "ent"},
+                "$company_id": "acme",
+            },
+        )
+
+    def test_company_profile_does_not_take_the_company_from_the_group_id(self):
+        with pytest.raises(mixpanel.CompanyRequiredError):
+            self.hg.group_set("$company_id", "acme", {"tier": "ent"})
+        with pytest.raises(mixpanel.CompanyRequiredError):
+            self.hg.group_delete("$company_id", "acme")
+        assert self.consumer.log == []
+
+    def test_company_profile_with_another_stated_company_is_refused(self):
+        with pytest.raises(ValueError, match="does not match company 'other'") as e:
+            self.hg.group_set(
+                "$company_id", "acme", {"tier": "ent"}, meta={"$company_id": "other"}
+            )
+        assert not isinstance(e.value, mixpanel.CompanyRequiredError)
+        assert self.consumer.log == []
+
+    def test_explicit_integer_company_is_sent_as_a_string(self):
+        for company_id in (0, 7):
+            self.hg.group_set(
+                "department", "finance", {"a": 1}, meta={"$company_id": company_id}
+            )
+            assert self.last_message()["$company_id"] == str(company_id)
+            self.hg.group_set(
+                "$company_id", company_id, {"a": 1}, meta={"$company_id": company_id}
+            )
+            assert self.last_message()["$company_id"] == str(company_id)
 
     def test_company_id_meta_is_accepted(self):
         self.hg.group_set(
             "department", "finance", {"plan": "x"}, meta={"$company_id": "acme"}
-        )
-
-        assert self.last_message()["$company_id"] == "acme"
-
-    def test_for_company_wins_over_meta(self):
-        self.hg.for_company("acme").group_set(
-            "department", "finance", {"plan": "x"}, meta={"$company_id": "other"}
         )
 
         assert self.last_message()["$company_id"] == "acme"
@@ -1529,78 +1463,6 @@ class TestHierarchicalGroups:
         message = self.last_message()
         assert "$company_id" not in message
         assert message["$group_key"] == "company"
-
-    def test_for_company_context_manager_keeps_shared_flag_providers_open(self):
-        local, remote = MagicMock(), MagicMock()
-        self.hg._local_flags_provider = local
-        self.hg._remote_flags_provider = remote
-
-        with self.hg.for_company("acme"):
-            pass
-
-        local.__exit__.assert_not_called()
-        remote.__exit__.assert_not_called()
-
-        with self.hg:
-            pass
-
-        local.__exit__.assert_called_once()
-        remote.__exit__.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_for_company_async_context_manager_keeps_shared_flag_providers_open(
-        self,
-    ):
-        local, remote = AsyncMock(), AsyncMock()
-        self.hg._local_flags_provider = local
-        self.hg._remote_flags_provider = remote
-
-        async with self.hg.for_company("acme"):
-            pass
-
-        local.__aexit__.assert_not_called()
-        remote.__aexit__.assert_not_called()
-
-        async with self.hg:
-            pass
-
-        local.__aexit__.assert_called_once()
-        remote.__aexit__.assert_called_once()
-
-    def test_for_company_rejects_empty(self):
-        with pytest.raises(ValueError, match="company_id"):
-            self.hg.for_company("")
-        with pytest.raises(ValueError, match="company_id"):
-            self.hg.for_company(None)
-
-    def test_for_company_accepts_integers_including_zero(self):
-        for company_id in (0, 7):
-            self.hg.for_company(company_id).company_set({"tier": "pro"})
-            message = self.last_message()
-            assert message["$company_id"] == str(company_id)
-            assert message["$group_id"] == str(company_id)
-
-    def test_for_company_rejects_other_types(self):
-        for company_id in (True, False, 1.5, ["acme"], {"id": "acme"}):
-            with pytest.raises(ValueError, match="company_id"):
-                self.hg.for_company(company_id)
-
-    def test_bound_company_compares_ids_as_strings(self):
-        bound = self.hg.for_company(7)
-        bound.people_set(
-            mixpanel.MixpanelIdentity(user_id="user_123", company_id="7"), {"a": 1}
-        )
-        assert self.last_message()["$company_id"] == "7"
-        bound.people_set("$company:7|$user:user_123", {"a": 1})
-        assert self.last_message()["$company_id"] == "7"
-        self.hg.for_company("7").people_set(
-            mixpanel.MixpanelIdentity(user_id=1, company_id=7), {"a": 1}
-        )
-        assert self.last_message()["$company_id"] == "7"
-        with pytest.raises(ValueError, match="bound to company 8"):
-            self.hg.for_company(8).people_set(
-                mixpanel.MixpanelIdentity(user_id=1, company_id=7), {"a": 1}
-            )
 
     def test_people_update_allows_non_operation_keys(self):
         self.hg.people_update(
@@ -1673,11 +1535,11 @@ class TestHierarchicalGroups:
         assert self.consumer.log[1][1]["$ignore_alias"] is True
 
     def test_group_update_allows_non_operation_keys_and_refuses_others(self):
-        acme = self.hg.for_company("acme")
-        acme.group_update(
+        self.hg.group_update(
             {
                 "$group_key": "company",
                 "$group_id": "acme",
+                "$company_id": "acme",
                 "$mp_metadata": {},
                 "$set": {"seats": 1},
             }
@@ -1690,40 +1552,50 @@ class TestHierarchicalGroups:
                 ({}, {key: "x"}),
             ):
                 with pytest.raises(ValueError, match=rf"\{key} is not supported"):
-                    acme.group_update(
+                    self.hg.group_update(
                         {
                             "$group_key": "company",
                             "$group_id": "acme",
+                            "$company_id": "acme",
                             "$set": {"seats": 1},
                             **message,
                         },
                         meta=meta,
                     )
             with pytest.raises(ValueError, match=rf"\{key} is not supported"):
-                acme.company_set({"seats": 1}, meta={key: "x"})
+                self.hg.group_set(
+                    "$company_id",
+                    "acme",
+                    {"seats": 1},
+                    meta={"$company_id": "acme", key: "x"},
+                )
             with pytest.raises(ValueError, match=rf"\{key} is not supported"):
                 self.hg.group_set(
                     "company", "acme", {"seats": 1}, meta={"$company_id": "a", key: 1}
                 )
         assert len(self.consumer.log) == 1
         with pytest.raises(mixpanel.UnsupportedOperationError, match=r"\$foo"):
-            acme.group_update({"$group_key": "company", "$group_id": "acme", "$foo": 1})
+            self.hg.group_update(
+                {
+                    "$group_key": "company",
+                    "$group_id": "acme",
+                    "$company_id": "acme",
+                    "$foo": 1,
+                }
+            )
         with pytest.raises(mixpanel.UnsupportedOperationError, match=r"\$foo"):
             self.hg.people_update({"$distinct_id": self.COMBINED_ID, "$foo": 1})
-
-    def test_for_company_keeps_add_and_append_rejected(self):
-        with pytest.raises(mixpanel.UnsupportedOperationError):
-            self.hg.for_company("acme").people_increment("user_123", {"logins": 1})
 
     def test_unsupported_group_operation_raises(self):
         for operation in ("$add", "$append", "$merge"):
             with pytest.raises(
                 mixpanel.UnsupportedOperationError, match=re.escape(operation)
             ):
-                self.hg.for_company("acme").group_update(
+                self.hg.group_update(
                     {
                         "$group_key": "company",
                         "$group_id": "acme",
+                        "$company_id": "acme",
                         operation: {"seats": 1},
                     }
                 )
@@ -1744,16 +1616,16 @@ class TestHierarchicalGroups:
         assert self.last_message()["$add"] == {"seats": 1}
 
     def test_supported_group_operations_are_sent(self, caplog):
-        acme = self.hg.for_company("acme")
-        acme.group_set("department", "finance", {"seats": 1})
-        acme.group_set_once("department", "finance", {"seats": 1})
-        acme.group_unset("department", "finance", ["seats"])
-        acme.group_union("department", "finance", {"tags": ["a"]})
-        acme.group_remove("department", "finance", {"seats": 1})
-        acme.group_delete("department", "finance")
-        acme.group_update(
+        hg, meta = self.hg, {"$company_id": "acme"}
+        hg.group_set("department", "finance", {"seats": 1}, meta=meta)
+        hg.group_set_once("department", "finance", {"seats": 1}, meta=meta)
+        hg.group_unset("department", "finance", ["seats"], meta=meta)
+        hg.group_union("department", "finance", {"tags": ["a"]}, meta=meta)
+        hg.group_remove("department", "finance", {"seats": 1}, meta=meta)
+        hg.group_delete("department", "finance", meta=meta)
+        hg.group_update(
             {"$group_key": "department", "$group_id": "finance", "$set": {"a": 1}},
-            meta={"$ip": 0},
+            meta={"$ip": 0, **meta},
         )
 
         assert [r for r in caplog.records if r.levelname == "WARNING"] == []
@@ -1767,8 +1639,15 @@ class TestHierarchicalGroups:
             mp.track(mixpanel.MixpanelIdentity(user_id="u"), "Page View")
             mp.track("user_123", "Page View", {"$device_id": "dev"})
             mp.group_set("company", "acme", {"plan": "x"}, meta={"$company_id": "a"})
-            mp.for_company("acme").group_set("company", "acme", {"plan": "x"})
-            mp.for_company("acme").group_delete("company", "acme")
+            mp.group_delete("company", "acme", meta={"$company_id": "a"})
+            mp.group_update(
+                {
+                    "$group_key": "company",
+                    "$group_id": "acme",
+                    "$company_id": "a",
+                    "$set": {"plan": "x"},
+                }
+            )
 
         logs = []
         for hierarchical_groups in (False, True):
@@ -1831,6 +1710,7 @@ class TestHierarchicalGroups:
 
 USER_ID = "my_user_id"
 COMPANY_ID = "my_company_id"
+COMPANY_META = {"$company_id": COMPANY_ID}
 TEAM_ID = "my_team_id"
 DEVICE_ID = "my_device_id"
 COMBINED_DISTINCT_ID = f"$company:{COMPANY_ID}|$user:{USER_ID}"
@@ -1892,7 +1772,6 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
     def setup_method(self):
         super().setup_method()
         self.mp = make_client(self.consumer)
-        self.company = self.mp.for_company(COMPANY_ID)
         self.user = MixpanelIdentity(user_id=USER_ID, company_id=COMPANY_ID)
 
     def only_sent(self):
@@ -2087,13 +1966,18 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
     # Company
 
     def test_set_company_property(self):
-        self.company.group_set("$company_id", COMPANY_ID, {"tier": "enterprise"})
+        self.mp.group_set(
+            "$company_id", COMPANY_ID, {"tier": "enterprise"}, meta=COMPANY_META
+        )
 
         self.assert_only_groups_update(company_update("$set", {"tier": "enterprise"}))
 
     def test_set_company_properties(self):
-        self.company.group_set(
-            "$company_id", COMPANY_ID, {"tier": "enterprise", "seats": 100}
+        self.mp.group_set(
+            "$company_id",
+            COMPANY_ID,
+            {"tier": "enterprise", "seats": 100},
+            meta=COMPANY_META,
         )
 
         self.assert_only_groups_update(
@@ -2101,74 +1985,82 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         )
 
     def test_set_once_company_property(self):
-        self.company.group_set_once("$company_id", COMPANY_ID, {"founded": 2001})
+        self.mp.group_set_once(
+            "$company_id", COMPANY_ID, {"founded": 2001}, meta=COMPANY_META
+        )
 
         self.assert_only_groups_update(company_update("$set_once", {"founded": 2001}))
 
     def test_union_company_property(self):
-        self.company.group_union("$company_id", COMPANY_ID, {"regions": ["eu"]})
+        self.mp.group_union(
+            "$company_id", COMPANY_ID, {"regions": ["eu"]}, meta=COMPANY_META
+        )
 
         self.assert_only_groups_update(company_update("$union", {"regions": ["eu"]}))
 
     def test_remove_company_property(self):
-        self.company.group_remove("$company_id", COMPANY_ID, {"regions": "eu"})
+        self.mp.group_remove(
+            "$company_id", COMPANY_ID, {"regions": "eu"}, meta=COMPANY_META
+        )
 
         self.assert_only_groups_update(company_update("$remove", {"regions": "eu"}))
 
     def test_unset_company_property(self):
-        self.company.group_unset("$company_id", COMPANY_ID, ["tier"])
+        self.mp.group_unset("$company_id", COMPANY_ID, ["tier"], meta=COMPANY_META)
 
         self.assert_only_groups_update(company_update("$unset", ["tier"]))
 
     # Custom groups
 
     def test_set_users_custom_group(self):
-        self.company.people_set(self.user, {"team_id": TEAM_ID})
+        self.mp.people_set(self.user, {"team_id": TEAM_ID})
 
         self.assert_only_groups_update(user_update("$set", {"team_id": TEAM_ID}))
 
     def test_remove_users_custom_group(self):
-        self.company.people_unset(self.user, ["team_id"])
+        self.mp.people_unset(self.user, ["team_id"])
 
         self.assert_only_groups_update(user_update("$unset", ["team_id"]))
 
     def test_set_custom_group_property(self):
-        self.company.group_set("team_id", TEAM_ID, {"name": "Core"})
+        self.mp.group_set("team_id", TEAM_ID, {"name": "Core"}, meta=COMPANY_META)
 
         self.assert_only_groups_update(team_update("$set", {"name": "Core"}))
 
     def test_set_custom_group_properties(self):
-        self.company.group_set("team_id", TEAM_ID, {"name": "Core", "size": 8})
+        self.mp.group_set(
+            "team_id", TEAM_ID, {"name": "Core", "size": 8}, meta=COMPANY_META
+        )
 
         self.assert_only_groups_update(team_update("$set", {"name": "Core", "size": 8}))
 
     def test_set_once_custom_group_property(self):
-        self.company.group_set_once("team_id", TEAM_ID, {"formed": 2020})
+        self.mp.group_set_once("team_id", TEAM_ID, {"formed": 2020}, meta=COMPANY_META)
 
         self.assert_only_groups_update(team_update("$set_once", {"formed": 2020}))
 
     def test_union_custom_group_property(self):
-        self.company.group_union("team_id", TEAM_ID, {"tools": ["git"]})
+        self.mp.group_union("team_id", TEAM_ID, {"tools": ["git"]}, meta=COMPANY_META)
 
         self.assert_only_groups_update(team_update("$union", {"tools": ["git"]}))
 
     def test_remove_custom_group_property(self):
-        self.company.group_remove("team_id", TEAM_ID, {"tools": "git"})
+        self.mp.group_remove("team_id", TEAM_ID, {"tools": "git"}, meta=COMPANY_META)
 
         self.assert_only_groups_update(team_update("$remove", {"tools": "git"}))
 
     def test_unset_custom_group_property(self):
-        self.company.group_unset("team_id", TEAM_ID, ["name"])
+        self.mp.group_unset("team_id", TEAM_ID, ["name"], meta=COMPANY_META)
 
         self.assert_only_groups_update(team_update("$unset", ["name"]))
 
     def test_delete_company(self):
-        self.company.group_delete("$company_id", COMPANY_ID)
+        self.mp.group_delete("$company_id", COMPANY_ID, meta=COMPANY_META)
 
         self.assert_only_groups_update(company_update("$delete", ""))
 
     def test_delete_custom_group(self):
-        self.company.group_delete("team_id", TEAM_ID)
+        self.mp.group_delete("team_id", TEAM_ID, meta=COMPANY_META)
 
         self.assert_only_groups_update(team_update("$delete", ""))
 
@@ -2177,17 +2069,27 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
     @pytest.mark.parametrize(
         "update",
         [
-            lambda mp: mp.group_set("$company_id", "globex", {"plan": "pro"}),
-            lambda mp: mp.group_set_once("$company_id", "globex", {"plan": "pro"}),
-            lambda mp: mp.group_union("$company_id", "globex", {"regions": ["eu"]}),
-            lambda mp: mp.group_unset("$company_id", "globex", ["plan"]),
-            lambda mp: mp.group_remove("$company_id", "globex", {"regions": "eu"}),
-            lambda mp: mp.group_delete("$company_id", "globex"),
+            lambda mp: mp.group_set(
+                "$company_id", "globex", {"plan": "pro"}, meta=COMPANY_META
+            ),
+            lambda mp: mp.group_set_once(
+                "$company_id", "globex", {"plan": "pro"}, meta=COMPANY_META
+            ),
+            lambda mp: mp.group_union(
+                "$company_id", "globex", {"regions": ["eu"]}, meta=COMPANY_META
+            ),
+            lambda mp: mp.group_unset(
+                "$company_id", "globex", ["plan"], meta=COMPANY_META
+            ),
+            lambda mp: mp.group_remove(
+                "$company_id", "globex", {"regions": "eu"}, meta=COMPANY_META
+            ),
+            lambda mp: mp.group_delete("$company_id", "globex", meta=COMPANY_META),
         ],
     )
     def test_company_group_with_other_company_id_is_rejected(self, update):
         with pytest.raises(ValueError, match="globex") as error:
-            update(self.company)
+            update(self.mp)
 
         assert type(error.value) is ValueError
         assert COMPANY_ID in str(error.value)
@@ -2207,7 +2109,7 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         message = {"$group_key": "$company_id", "$group_id": "globex", "$set": {}}
 
         with pytest.raises(ValueError, match="globex"):
-            self.company.group_update(message)
+            self.mp.group_update(message, meta=COMPANY_META)
         with pytest.raises(ValueError, match="globex"):
             self.mp.group_update({**message, "$company_id": "acme"})
         with pytest.raises(ValueError, match="globex"):
@@ -2216,8 +2118,15 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         self.assert_nothing_sent()
 
     def test_company_group_with_matching_company_id_is_sent(self):
-        self.company.group_set("$company_id", COMPANY_ID, {"plan": "pro"})
-        self.company.company_set({"plan": "pro"})
+        self.mp.group_set("$company_id", COMPANY_ID, {"plan": "pro"}, meta=COMPANY_META)
+        self.mp.group_update(
+            {
+                "$group_key": "$company_id",
+                "$group_id": COMPANY_ID,
+                "$company_id": COMPANY_ID,
+                "$set": {"plan": "pro"},
+            }
+        )
 
         assert self.consumer.log == [
             ("groups", company_update("$set", {"plan": "pro"})),
@@ -2225,8 +2134,8 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         ]
 
     def test_company_group_compares_ids_as_strings(self):
-        self.mp.for_company(7).group_set("$company_id", "7", {"plan": "pro"})
-        self.mp.for_company("7").group_set("$company_id", 7, {"plan": "pro"})
+        self.mp.group_set("$company_id", "7", {"plan": "pro"}, meta={"$company_id": 7})
+        self.mp.group_set("$company_id", 7, {"plan": "pro"}, meta={"$company_id": "7"})
 
         assert self.consumer.log == [
             (
@@ -2343,8 +2252,10 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         self.mp.people_set(
             MixpanelIdentity(user_id=3190316, company_id=3190317), {"plan": "pro"}
         )
-        self.mp.for_company(3190317).people_set(
-            MixpanelIdentity(user_id=3190316), {"plan": "pro"}
+        self.mp.people_set(
+            MixpanelIdentity(user_id=3190316),
+            {"plan": "pro"},
+            meta={"$company_id": 3190317},
         )
 
         expected = {
@@ -2357,11 +2268,11 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         }
         assert self.consumer.log == [("groups", expected), ("groups", expected)]
 
-    def test_integer_bound_company_is_sent_as_string(self):
-        company = self.mp.for_company(7)
+    def test_integer_explicit_company_is_sent_as_string(self):
+        meta = {"$company_id": 7}
 
-        company.company_set({"plan": "pro"})
-        company.group_set("team_id", 9, {"name": "Core"})
+        self.mp.group_set("$company_id", "7", {"plan": "pro"}, meta=meta)
+        self.mp.group_set("team_id", 9, {"name": "Core"}, meta=meta)
 
         assert self.consumer.log == [
             (
@@ -2392,7 +2303,7 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         mp = make_client(self.consumer, hierarchical_groups=False)
 
         mp.track(MixpanelIdentity(user_id=42), "Signup")
-        mp.for_company(7).company_set({"plan": "pro"})
+        mp.group_set("$company_id", "7", {"plan": "pro"}, meta={"$company_id": "7"})
 
         assert self.consumer.log == [
             (
@@ -2506,17 +2417,13 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
 
     @pytest.mark.parametrize("hierarchical_groups", [True, False])
     @pytest.mark.parametrize("blank", [" ", "  ", "\t"])
-    def test_blank_identity_and_bound_company_are_rejected(
-        self, hierarchical_groups, blank
-    ):
-        mp = make_client(self.consumer, hierarchical_groups=hierarchical_groups)
+    def test_blank_identity_is_rejected(self, hierarchical_groups, blank):
+        make_client(self.consumer, hierarchical_groups=hierarchical_groups)
 
         with pytest.raises(ValueError, match="user_id"):
             MixpanelIdentity(user_id=blank)
         with pytest.raises(ValueError, match="company_id"):
             MixpanelIdentity(user_id=USER_ID, company_id=blank)
-        with pytest.raises(ValueError, match="company_id"):
-            mp.for_company(blank)
 
     @pytest.mark.parametrize(
         ("distinct_id", "part"),
@@ -2779,8 +2686,6 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
 
     def test_company_with_pipe_is_rejected(self):
         message = "must not contain '|' on a hierarchical groups project"
-        with pytest.raises(ValueError, match=f"company_id {message}"):
-            self.mp.for_company("c|1")
         for meta in ({"$company_id": "c|1"}, {"$company_id": "c|"}):
             with pytest.raises(ValueError, match=re.escape(f"$company_id {message}")):
                 self.mp.group_set(TEAM_ID, "t", {"name": "Core"}, meta=meta)
@@ -2801,7 +2706,7 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         self.assert_nothing_sent()
 
     def test_pipe_in_custom_group_id_and_raw_properties_is_sent(self):
-        self.company.group_set("team_id", "t|1", {"name": "Core"})
+        self.mp.group_set("team_id", "t|1", {"name": "Core"}, meta=COMPANY_META)
         self.mp.track(self.user, "Signup", {"note": "a|b"})
 
         assert [message for _, message in self.consumer.log] == [
@@ -2825,7 +2730,7 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         mp = make_client(self.consumer, hierarchical_groups=False)
 
         mp.track(MixpanelIdentity(user_id="u|1"), "Signup")
-        mp.for_company("c|1").company_set({"plan": "pro"})
+        mp.group_set("$company_id", "c|1", {"plan": "pro"}, meta={"$company_id": "c|1"})
 
         assert [message for _, message in self.consumer.log] == [
             {
@@ -2947,7 +2852,9 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
     def test_company_group_with_other_company_id_without_hierarchical_groups(self):
         mp = make_client(self.consumer, hierarchical_groups=False)
 
-        mp.for_company("acme").group_set("$company_id", "globex", {"plan": "pro"})
+        mp.group_set(
+            "$company_id", "globex", {"plan": "pro"}, meta={"$company_id": "acme"}
+        )
 
         endpoint, message = self.only_sent()
         assert endpoint == "groups"
@@ -3001,14 +2908,18 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
                 "is '$user_id'. Nothing sent",
             ),
             (
-                lambda: self.company.group_set(
-                    "dept", "fin", {"x": 1}, meta={"$group_id": "other"}
+                lambda: self.mp.group_set(
+                    "dept", "fin", {"x": 1}, meta={**COMPANY_META, "$group_id": "other"}
                 ),
                 "meta $group_id is 'other', but the message's $group_id is "
                 "'fin'. Nothing sent",
             ),
             (
-                lambda: self.company.company_delete(meta={"$group_key": "team_id"}),
+                lambda: self.mp.group_delete(
+                    "$company_id",
+                    COMPANY_ID,
+                    meta={**COMPANY_META, "$group_key": "team_id"},
+                ),
                 "meta $group_key is 'team_id', but the message's $group_key is "
                 "'$company_id'. Nothing sent",
             ),
@@ -3081,11 +2992,16 @@ class TestHierarchicalGroupsScenarios(TestMixpanelBase):
         assert message["$company_id"] == COMPANY_ID
 
     def test_meta_that_repeats_a_group_update_is_sent(self):
-        self.company.group_set(
+        self.mp.group_set(
             "team_id",
             TEAM_ID,
             {"name": "Core"},
-            meta={"$group_id": TEAM_ID, "$token": TOKEN, "$ip": "1.2.3.4"},
+            meta={
+                **COMPANY_META,
+                "$group_id": TEAM_ID,
+                "$token": TOKEN,
+                "$ip": "1.2.3.4",
+            },
         )
 
         expected = team_update("$set", {"name": "Core"})
