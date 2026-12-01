@@ -1,5 +1,12 @@
 # Changelog
 
+## [v5.6.0](https://github.com/mixpanel/mixpanel-python/tree/v5.6.0) (2026-12-01)
+
+### Features
+- hierarchical groups support ([#201](https://github.com/mixpanel/mixpanel-python/pull/201))
+
+[Full Changelog](https://github.com/mixpanel/mixpanel-python/compare/v5.5.0...v5.6.0)
+
 ## [v5.5.0](https://github.com/mixpanel/mixpanel-python/tree/v5.5.0) (2026-11-23)
 
 ### Features
