@@ -1,6 +1,6 @@
 # mixpanel-python
 
-##### _November 23, 2026_ - [v5.5.0](https://github.com/mixpanel/mixpanel-python/releases/tag/v5.5.0)
+##### _December 01, 2026_ - [v5.6.0](https://github.com/mixpanel/mixpanel-python/releases/tag/v5.6.0)
 
 [![PyPI](https://img.shields.io/pypi/v/mixpanel)](https://pypi.org/project/mixpanel)
 [![PyPI - Python Version](https://img.shields.io/pypi/pyversions/mixpanel)](https://pypi.org/project/mixpanel)

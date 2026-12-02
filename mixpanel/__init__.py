@@ -39,7 +39,7 @@ from .identity import (
     _same_id,
 )
 
-__version__ = "5.5.0"
+__version__ = "5.6.0"
 
 logger = logging.getLogger(__name__)
 
