@@ -4,6 +4,18 @@ name: Publish Release to PyPI
 # workflow run triggered by a tag-push matching the patterns configured in the
 # project's PyPI Trusted Publisher entry. Add new tag prefixes here as
 # additional modules are added to .github/modules.json (e.g. `- 'foo-v*'`).
+#
+# Do not rename this file or the `release` environment: the PyPI Trusted
+# Publisher entries for `mixpanel` and `mixpanel-openfeature` are bound to both.
+#
+# Jobs:
+#   build          Validates the tag, builds dist/* and the release notes,
+#                  and uploads them as artifacts.
+#   publish        Downloads dist/* and uploads it to PyPI.
+#   github-release Creates the draft GitHub release after publishing.
+#
+# Tests run in test.yml on every PR and push to master, and the tag must
+# point at a commit on master.
 on:
   push:
     tags:
@@ -14,26 +26,26 @@ concurrency:
   group: pypi-publish
   cancel-in-progress: false
 
-permissions:
-  contents: write   # create the draft GitHub release
-  id-token: write   # OIDC for PyPI trusted publishing
+permissions: {}
 
 jobs:
-  publish:
-    name: "Publish ${{ github.ref_name }} to PyPI"
+  build:
+    name: "Build ${{ github.ref_name }}"
     runs-on: ubuntu-latest
-    environment: release
-    timeout-minutes: 30
-
-    # One-time PyPI / GitHub Environment / tag ruleset setup is required.
-    # The `environment:` name above must match what the PyPI project's
-    # Trusted Publisher entry is configured to require.
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      module: ${{ steps.module.outputs.module }}
+      version: ${{ steps.module.outputs.version }}
+      package_name: ${{ steps.module.outputs.package_name }}
 
     steps:
       - name: Checkout tagged commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Resolve module from tag
         id: module
@@ -135,23 +147,11 @@ jobs:
         with:
           python-version: '3.12'
 
+      # Pinned build tooling for reproducible builds.
       - name: Install build tooling
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install build twine
+        run: python -m pip install --require-hashes --no-deps -r .github/requirements/release.txt
 
-      - name: Install package and run tests
-        env:
-          MODULE: ${{ steps.module.outputs.module }}
-        run: |
-          python -m pip install -e .[test]
-          if [ "$MODULE" = "openfeature" ]; then
-            python -m pip install -e ./openfeature-provider[test]
-            pytest openfeature-provider/tests/
-          else
-            pytest
-          fi
-
+      # --no-isolation: build with the pinned setuptools/wheel installed above.
       - name: Build distribution
         env:
           PROJECT_DIR: ${{ steps.module.outputs.project_dir }}
@@ -162,9 +162,9 @@ jobs:
           # For sub-projects (openfeature) we cd into the project dir, build,
           # then move artifacts to a top-level ./dist for the upload step.
           if [ "$PROJECT_DIR" = "." ]; then
-            python -m build
+            python -m build --no-isolation
           else
-            (cd "$PROJECT_DIR" && python -m build)
+            (cd "$PROJECT_DIR" && python -m build --no-isolation)
             mkdir -p dist
             mv "$PROJECT_DIR"/dist/* dist/
           fi
@@ -195,9 +195,65 @@ jobs:
           echo "--- release_notes.md ---"
           cat release_notes.md
 
+      - name: Upload distribution
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload release notes
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-notes
+          path: release_notes.md
+          if-no-files-found: error
+          retention-days: 7
+
+  # Publish before the GitHub release - PyPI uploads are irreversible
+  # (releases can be yanked but not re-uploaded under the same version).
+  # The `release` GitHub Environment's required reviewer acts as the human
+  # gate, and the `environment:` name must match the PyPI Trusted Publisher.
+  publish:
+    name: "Publish ${{ github.ref_name }} to PyPI"
+    needs: build
+    runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 15
+    permissions:
+      id-token: write   # OIDC for PyPI trusted publishing
+
+    steps:
+      - name: Download distribution
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: dist
+          path: dist/
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          skip-existing: true
+
+  github-release:
+    name: "Draft GitHub release for ${{ github.ref_name }}"
+    needs: [build, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write   # create the draft GitHub release
+
+    steps:
+      - name: Download release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: release-notes
+
       - name: Create draft GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           # Idempotent: if a draft release for this tag already exists, leave it alone.
@@ -206,25 +262,16 @@ jobs:
           else
             gh release create "$TAG" \
               --draft \
+              --verify-tag \
               --title "$TAG" \
               --notes-file release_notes.md
           fi
 
-      # Publish last - PyPI uploads are irreversible (releases can be yanked
-      # but not re-uploaded under the same version). The `release` GitHub
-      # Environment's required reviewer acts as the human gate.
-      #
-      # Trusted Publishing: twine >= 5 picks up the GitHub OIDC token
-      # automatically when `id-token: write` is set and no
-      # username/password/token is provided.
-      - name: Publish to PyPI
-        run: python -m twine upload --skip-existing --non-interactive dist/*
-
       - name: Summary
         env:
-          MODULE: ${{ steps.module.outputs.module }}
-          VERSION: ${{ steps.module.outputs.version }}
-          PACKAGE_NAME: ${{ steps.module.outputs.package_name }}
+          MODULE: ${{ needs.build.outputs.module }}
+          VERSION: ${{ needs.build.outputs.version }}
+          PACKAGE_NAME: ${{ needs.build.outputs.package_name }}
           TAG: ${{ github.ref_name }}
         run: |
           {

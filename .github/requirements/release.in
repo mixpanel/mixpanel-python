@@ -1,0 +1,12 @@
+# Build and validation tooling for .github/workflows/release-pypi.yml.
+# The release build runs with --no-isolation, so setuptools and wheel here
+# are the build backend; nothing else is resolved from PyPI at release time.
+#
+# Regenerate release.txt (from the repo root) with:
+#   uv pip compile --generate-hashes --python-version 3.12 \
+#     --python-platform x86_64-manylinux_2_28 --exclude-newer <30 days ago> \
+#     .github/requirements/release.in -o .github/requirements/release.txt
+build
+twine
+setuptools
+wheel
