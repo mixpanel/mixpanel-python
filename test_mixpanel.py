@@ -624,6 +624,7 @@ class TestMixpanelGroups(TestMixpanelBase):
             decimal.Decimal("NaN"),
             decimal.Decimal("Infinity"),
             decimal.Decimal("-Infinity"),
+            decimal.Decimal("1" + "0" * 309 + ".5"),
         ):
             with pytest.raises(TypeError) as excinfo:
                 self.mp.track("ID", "purchase", {"price": non_finite})
