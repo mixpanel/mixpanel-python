@@ -22,6 +22,7 @@ from .types import (
 from .utils import (
     EXPOSURE_EVENT,
     REQUEST_HEADERS,
+    build_experiment_properties,
     close_async_client_from_sync,
     dispatch_exposure,
     exposure_conflict_message,
@@ -403,6 +404,7 @@ class RemoteFeatureFlagsProvider:
             "$experiment_type": "feature_flag",
             "Flag evaluation mode": "remote",
         }
+        tracking_properties.update(build_experiment_properties(variant))
 
         if start_time is not None and end_time is not None:
             request_duration = end_time - start_time

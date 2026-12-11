@@ -34,6 +34,29 @@ def create_success_response(
     return httpx.Response(status_code=200, json=serialized_response)
 
 
+EXPERIMENT_PROPERTY_KEYS = ("$experiment_id", "$is_experiment_active", "$is_qa_tester")
+EXPERIMENT_PROPERTY_CASES = [
+    (
+        SelectedVariant(
+            variant_key="treatment",
+            variant_value="treatment",
+            experiment_id="exp-123",
+            is_experiment_active=True,
+            is_qa_tester=False,
+        ),
+        {
+            "$experiment_id": "exp-123",
+            "$is_experiment_active": True,
+            "$is_qa_tester": False,
+        },
+    ),
+    (
+        SelectedVariant(variant_key="treatment", variant_value="treatment"),
+        {},
+    ),
+]
+
+
 class TestRemoteFeatureFlagsProviderAsync:
     @pytest.fixture(autouse=True)
     async def setup_method(self):
@@ -115,6 +138,36 @@ class TestRemoteFeatureFlagsProviderAsync:
             await asyncio.gather(*pending, return_exceptions=True)
 
         self.mock_tracker.assert_called_once()
+
+    @respx.mock
+    @pytest.mark.parametrize(
+        ("variant", "expected"),
+        EXPERIMENT_PROPERTY_CASES,
+    )
+    async def test_aget_variant_exposure_carries_experiment_properties(
+        self, variant, expected
+    ):
+        respx.get(ENDPOINT).mock(
+            return_value=create_success_response({"test_flag": variant})
+        )
+
+        await self._flags.aget_variant_value(
+            "test_flag", "control", {"distinct_id": "user123"}
+        )
+
+        pending = [
+            task
+            for task in asyncio.all_tasks()
+            if not task.done() and task != asyncio.current_task()
+        ]
+        await asyncio.gather(*pending, return_exceptions=True)
+
+        properties = self.mock_tracker.call_args.args[2]
+        assert {
+            key: properties[key]
+            for key in EXPERIMENT_PROPERTY_KEYS
+            if key in properties
+        } == expected
 
     @respx.mock
     @pytest.mark.parametrize(
@@ -410,6 +463,29 @@ class TestRemoteFeatureFlagsProviderSync:
             "test_flag", "control", {"distinct_id": "user123"}
         )
         self.mock_tracker.assert_called_once()
+
+    @respx.mock
+    @pytest.mark.parametrize(
+        ("variant", "expected"),
+        EXPERIMENT_PROPERTY_CASES,
+    )
+    def test_get_variant_exposure_carries_experiment_properties(
+        self, variant, expected
+    ):
+        respx.get(ENDPOINT).mock(
+            return_value=create_success_response({"test_flag": variant})
+        )
+
+        self._flags.get_variant_value(
+            "test_flag", "control", {"distinct_id": "user123"}
+        )
+
+        properties = self.mock_tracker.call_args.args[2]
+        assert {
+            key: properties[key]
+            for key in EXPERIMENT_PROPERTY_KEYS
+            if key in properties
+        } == expected
 
     @respx.mock
     @pytest.mark.parametrize(

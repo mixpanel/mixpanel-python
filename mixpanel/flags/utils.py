@@ -18,6 +18,8 @@ if TYPE_CHECKING:
 
     import httpx
 
+    from .types import SelectedVariant
+
 logger = logging.getLogger(__name__)
 
 EXPOSURE_EVENT = "$experiment_started"
@@ -224,6 +226,19 @@ def mark_openfeature_exposure(
     """
     if context.get(OPENFEATURE_PROVIDER_KEY) is True:
         properties[OPENFEATURE_PROVIDER_KEY] = True
+
+
+def build_experiment_properties(variant: SelectedVariant) -> dict[str, Any]:
+    """Build the experiment properties an exposure for ``variant`` carries.
+
+    Only values the variant has are included, matching the other server SDKs.
+    """
+    candidates = {
+        "$experiment_id": variant.experiment_id,
+        "$is_experiment_active": variant.is_experiment_active,
+        "$is_qa_tester": variant.is_qa_tester,
+    }
+    return {key: value for key, value in candidates.items() if value is not None}
 
 
 def dispatch_exposure(
