@@ -160,8 +160,7 @@ class TestRemoteFeatureFlagsProviderAsync:
             for task in asyncio.all_tasks()
             if not task.done() and task != asyncio.current_task()
         ]
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+        await asyncio.gather(*pending, return_exceptions=True)
 
         properties = self.mock_tracker.call_args.args[2]
         assert {
