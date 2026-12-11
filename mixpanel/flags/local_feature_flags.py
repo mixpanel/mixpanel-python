@@ -27,6 +27,7 @@ from .types import (
 )
 from .utils import (
     REQUEST_HEADERS,
+    build_experiment_properties,
     close_async_client_from_sync,
     dispatch_exposure,
     exposure_identity,
@@ -596,10 +597,8 @@ class LocalFeatureFlagsProvider:
                 "Variant name": variant.variant_key,
                 "$experiment_type": "feature_flag",
                 "Flag evaluation mode": "local",
-                "$experiment_id": variant.experiment_id,
-                "$is_experiment_active": variant.is_experiment_active,
-                "$is_qa_tester": variant.is_qa_tester,
             }
+            properties.update(build_experiment_properties(variant))
 
             if latency_in_seconds is not None:
                 properties["Variant fetch latency (ms)"] = latency_in_seconds * 1000

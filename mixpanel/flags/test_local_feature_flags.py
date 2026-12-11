@@ -670,13 +670,17 @@ class TestLocalFeatureFlagsProviderAsync:
         call_args = self._mock_tracker.call_args
         properties = call_args[0][2]
 
-        assert properties["$experiment_id"] == experiment_id
-        assert properties["$is_experiment_active"] == is_experiment_active
+        if experiment_id is None:
+            assert "$experiment_id" not in properties
+            assert "$is_experiment_active" not in properties
+        else:
+            assert properties["$experiment_id"] == experiment_id
+            assert properties["$is_experiment_active"] == is_experiment_active
 
         if use_qa_user:
             assert properties["$is_qa_tester"] is True
         else:
-            assert properties.get("$is_qa_tester") is None
+            assert "$is_qa_tester" not in properties
 
     @respx.mock
     async def test_get_variant_value_does_not_track_exposure_on_fallback(self):
@@ -1767,9 +1771,6 @@ class TestLocalFlagsHierarchicalGroups:
             "Variant name": "control",
             "$experiment_type": "feature_flag",
             "Flag evaluation mode": "local",
-            "$experiment_id": None,
-            "$is_experiment_active": None,
-            "$is_qa_tester": None,
         }
 
     def test_legacy_company_only_context_is_not_attributed(self, caplog):
