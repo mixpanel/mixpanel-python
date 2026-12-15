@@ -68,6 +68,15 @@ commands = [
   ["pytest", "{posargs}"],
 ]
 
+[tool.mypy]
+python_version = "3.10"
+files = ["mixpanel"]
+exclude = ['/test_[^/]*\.py$']
+
+[[tool.mypy.overrides]]
+module = ["json_logic"]
+ignore_missing_imports = true
+
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 addopts = "--ignore=openfeature-provider"

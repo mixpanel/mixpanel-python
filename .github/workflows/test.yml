@@ -16,6 +16,8 @@ jobs:
       run: uvx ruff@0.15.22 format --check .
     - name: Check linting
       run: uvx ruff@0.15.22 check .
+    - name: Check types
+      run: uvx --with-editable . --with types-requests mypy@2.4.1
 
   test:
     runs-on: ubuntu-24.04
