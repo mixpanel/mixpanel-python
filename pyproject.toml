@@ -71,6 +71,10 @@ commands = [
 asyncio_mode = "auto"
 addopts = "--ignore=openfeature-provider"
 
+# _json_logic.py is vendored third-party code, kept identical to upstream.
+[tool.coverage.run]
+omit = ["mixpanel/flags/_json_logic.py"]
+
 # --- Ruff configuration (strict guide: select ALL, exclude explicitly) ---
 
 [tool.ruff]
