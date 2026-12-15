@@ -7,7 +7,7 @@ import re
 import threading
 import time
 from datetime import datetime, timedelta
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 import httpx
 
@@ -37,6 +37,9 @@ from .utils import (
     normalized_hash,
     prepare_common_query_params,
 )
+
+if TYPE_CHECKING:
+    from typing_extensions import TypeGuard
 
 logger = logging.getLogger(__name__)
 logging.getLogger("httpx").setLevel(logging.ERROR)
@@ -71,7 +74,7 @@ def _apply_context_value_template(
     return None if missing else resolved
 
 
-def _is_present_string(value: Any) -> bool:
+def _is_present_string(value: Any) -> TypeGuard[str]:
     """True if ``value`` is a non-empty string."""
     return isinstance(value, str) and value != ""
 
@@ -116,7 +119,7 @@ class LocalFeatureFlagsProvider:
         else:
             auth = httpx.BasicAuth(token, "")
 
-        httpx_client_parameters = {
+        httpx_client_parameters: dict[str, Any] = {
             "base_url": f"https://{config.api_host}",
             "headers": REQUEST_HEADERS,
             "auth": auth,
@@ -355,6 +358,7 @@ class LocalFeatureFlagsProvider:
         # resolved assignment key.
         user_id = context.get("$user_id")
         company_id = context.get("$company_id")
+        distinct_id: Any
         if _is_present_string(user_id) and _is_present_string(company_id):
             distinct_id = f"$company:{company_id}|$user:{user_id}"
         elif flag_definition.context == "distinct_id":
@@ -377,11 +381,11 @@ class LocalFeatureFlagsProvider:
         rollout: Rollout,
     ) -> SelectedVariant:
         if rollout.variant_override and (
-            variant := self._get_matching_variant(
+            override := self._get_matching_variant(
                 rollout.variant_override.key, flag_definition
             )
         ):
-            return variant
+            return override
 
         stored_salt = (
             flag_definition.hash_salt if flag_definition.hash_salt is not None else ""
@@ -401,7 +405,7 @@ class LocalFeatureFlagsProvider:
         cumulative = 0.0
         for variant in variants:
             selected = variant
-            cumulative += variant.split
+            cumulative += variant.split or 0.0
             if variant_hash < cumulative:
                 break
 
@@ -448,7 +452,7 @@ class LocalFeatureFlagsProvider:
             }
         return val
 
-    def lowercase_only_leaf_nodes(self, val: Any) -> dict[str, Any]:
+    def lowercase_only_leaf_nodes(self, val: Any) -> Any:
         if isinstance(val, str):
             return val.casefold()
         if isinstance(val, list):
@@ -592,7 +596,7 @@ class LocalFeatureFlagsProvider:
         if (
             identity := exposure_identity(context, self._hierarchical_groups)
         ) is not None:
-            properties = {
+            properties: dict[str, Any] = {
                 "Experiment name": flag_key,
                 "Variant name": variant.variant_key,
                 "$experiment_type": "feature_flag",
