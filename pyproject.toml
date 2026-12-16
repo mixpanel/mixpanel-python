@@ -61,7 +61,7 @@ exclude = ["demo", "docs"]
 "mixpanel.flags" = ["test-data/*.json"]
 
 [tool.tox]
-envlist = ["py39", "py310", "py311", "py312", "py313", "py314", "py315", "pypy311"]
+envlist = ["py39", "py310", "py311", "py312", "py313", "py314", "py315", "pypy311", "pypy312"]
 
 [tool.tox.env_run_base]
 extras = ["test"]
