@@ -2,6 +2,8 @@ version: 2
 updates:
   - package-ecosystem: "pip"
     directory: "/"
+    commit-message:
+      prefix: "chore"
     schedule:
       interval: "weekly"
     cooldown:
@@ -9,12 +11,16 @@ updates:
   # Pinned build tooling for release-pypi.yml.
   - package-ecosystem: "pip"
     directory: "/.github/requirements"
+    commit-message:
+      prefix: "chore"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 30
   - package-ecosystem: "github-actions"
     directory: "/"
+    commit-message:
+      prefix: "chore"
     schedule:
       interval: "weekly"
     cooldown:
