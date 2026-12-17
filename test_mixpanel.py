@@ -587,13 +587,59 @@ class TestMixpanelGroups(TestMixpanelBase):
             )
         ]
 
-    def test_custom_json_serializer(self):
-        decimal_string = "12.05"
-        with pytest.raises(TypeError) as excinfo:
-            self.mp.track(
-                "ID", "button press", {"size": decimal.Decimal(decimal_string)}
+    def test_decimal_serialization(self):
+        self.mp.track(
+            "ID",
+            "purchase",
+            {
+                "price": decimal.Decimal("12.05"),
+                "quantity": decimal.Decimal("3"),
+                "large_id": decimal.Decimal("9007199254740993"),
+                "items": [{"subtotal": decimal.Decimal("36.15")}],
+                "$insert_id": "dec123",
+            },
+        )
+        assert self.consumer.log == [
+            (
+                "events",
+                {
+                    "event": "purchase",
+                    "properties": {
+                        "token": self.TOKEN,
+                        "price": 12.05,
+                        "quantity": 3,
+                        "large_id": 9007199254740993,
+                        "items": [{"subtotal": 36.15}],
+                        "distinct_id": "ID",
+                        "time": self.mp._now(),
+                        "$insert_id": "dec123",
+                        "mp_lib": "python",
+                        "$lib_version": mixpanel.__version__,
+                    },
+                },
             )
+        ]
+
+        for non_finite in (
+            decimal.Decimal("NaN"),
+            decimal.Decimal("Infinity"),
+            decimal.Decimal("-Infinity"),
+            decimal.Decimal("1" + "0" * 309 + ".5"),
+        ):
+            with pytest.raises(TypeError) as excinfo:
+                self.mp.track("ID", "purchase", {"price": non_finite})
+            assert "not JSON serializable" in str(excinfo.value)
+
+    def test_custom_json_serializer(self):
+        class UnserializableValue:
+            def __init__(self, raw):
+                self.raw = raw
+
+        with pytest.raises(TypeError) as excinfo:
+            self.mp.track("ID", "button press", {"size": UnserializableValue("12.05")})
         assert "not JSON serializable" in str(excinfo.value)
+
+        decimal_string = "12.05"
 
         class CustomSerializer(mixpanel.DatetimeSerializer):
             def default(self, obj):

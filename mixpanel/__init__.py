@@ -15,8 +15,10 @@ callers to customize the IO characteristics of their tracking.
 """
 
 import datetime
+import decimal
 import json
 import logging
+import math
 import time
 import uuid
 from typing import Optional
@@ -86,6 +88,14 @@ class DatetimeSerializer(json.JSONEncoder):
         if isinstance(obj, datetime.datetime):
             fmt = "%Y-%m-%dT%H:%M:%S"
             return obj.strftime(fmt)
+        if isinstance(obj, decimal.Decimal):
+            if not obj.is_finite():
+                return json.JSONEncoder.default(self, obj)
+            if obj == obj.to_integral_value():
+                return int(obj)
+            float_val = float(obj)
+            if math.isfinite(float_val):
+                return float_val
 
         return json.JSONEncoder.default(self, obj)
 
