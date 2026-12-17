@@ -2,6 +2,7 @@ version: 2
 updates:
   - package-ecosystem: "pip"
     directory: "/"
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore"
     schedule:
@@ -11,6 +12,7 @@ updates:
   # Pinned build tooling for release-pypi.yml.
   - package-ecosystem: "pip"
     directory: "/.github/requirements"
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore"
     schedule:
@@ -19,6 +21,7 @@ updates:
       default-days: 30
   - package-ecosystem: "github-actions"
     directory: "/"
+    open-pull-requests-limit: 0
     commit-message:
       prefix: "chore"
     schedule:
