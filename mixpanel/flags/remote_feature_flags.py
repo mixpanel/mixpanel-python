@@ -75,7 +75,7 @@ class RemoteFeatureFlagsProvider:
         else:
             auth = httpx.BasicAuth(token, "")
 
-        httpx_client_parameters = {
+        httpx_client_parameters: dict[str, Any] = {
             "base_url": f"https://{config.api_host}",
             "headers": REQUEST_HEADERS,
             "auth": auth,
