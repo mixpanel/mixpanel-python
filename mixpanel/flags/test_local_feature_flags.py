@@ -565,6 +565,30 @@ class TestLocalFeatureFlagsProviderAsync:
         assert result == "fallback"
 
     @respx.mock
+    @pytest.mark.parametrize(
+        ("runtime_eval", "properties", "expected_match"),
+        [
+            ({"seats": 5}, {"seats": 5}, True),
+            ({"seats": 5}, {"seats": 6}, False),
+            ({"seats": 5}, {"seats": "5"}, False),
+            ({"beta": True}, {"beta": True}, True),
+            ({"beta": True}, {"beta": 1}, False),
+            ({"beta": True}, {"beta": False}, False),
+            ({"plan": "premium"}, {"plan": 3}, False),
+            ({"plan": "premium"}, {"plan": None}, False),
+            ({"plan": "premium"}, {"plan": "PREMIUM"}, True),
+        ],
+    )
+    async def test_get_variant_value_legacy_runtime_evaluation_with_non_string_values(
+        self, runtime_eval, properties, expected_match
+    ):
+        flag = create_test_flag(runtime_evaluation_legacy_definition=runtime_eval)
+        await self.setup_flags([flag])
+        context = self.user_context_with_properties(properties)
+        result = self._flags.get_variant_value(TEST_FLAG_KEY, "fallback", context)
+        assert (result != "fallback") == expected_match
+
+    @respx.mock
     async def test_get_variant_value_picks_correct_variant_with_hundred_percent_split(
         self,
     ):
