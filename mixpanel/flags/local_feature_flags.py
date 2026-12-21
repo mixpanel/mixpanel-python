@@ -71,6 +71,19 @@ def _apply_context_value_template(
     return None if missing else resolved
 
 
+def _legacy_values_match(actual: Any, expected: Any) -> bool:
+    """Compare a custom property with a legacy runtime evaluation value.
+
+    Strings match case-insensitively. Other types, such as numbers and booleans,
+    must be equal and of the same kind, so ``True`` does not match ``1``.
+    """
+    if isinstance(actual, str) and isinstance(expected, str):
+        return actual.casefold() == expected.casefold()
+    if isinstance(actual, bool) != isinstance(expected, bool):
+        return False
+    return bool(actual == expected)
+
+
 def _is_present_string(value: Any) -> bool:
     """True if ``value`` is a non-empty string."""
     return isinstance(value, str) and value != ""
@@ -504,8 +517,9 @@ class LocalFeatureFlagsProvider:
             if key not in parameters_for_runtime_rule:
                 return False
 
-            actual_value = parameters_for_runtime_rule[key]
-            if actual_value.casefold() != expected_value.casefold():
+            if not _legacy_values_match(
+                parameters_for_runtime_rule[key], expected_value
+            ):
                 return False
 
         return True
