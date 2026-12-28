@@ -858,6 +858,80 @@ class TestLocalFeatureFlagsProviderAsync:
         await self.setup_flags([])
         assert self._flags.are_flags_ready() is True
 
+    async def fetch_definitions(self, use_async: bool):
+        if use_async:
+            await self._flags._afetch_flag_definitions()
+        else:
+            self._flags._fetch_flag_definitions()
+
+    @staticmethod
+    def malformed_flag_response() -> httpx.Response:
+        valid_flag = asdict(create_test_flag(flag_key="other_flag"))
+        broken_flag = {"key": TEST_FLAG_KEY}
+        return httpx.Response(
+            status_code=200, json={"flags": [valid_flag, broken_flag]}
+        )
+
+    @staticmethod
+    def non_json_response() -> httpx.Response:
+        return httpx.Response(status_code=200, text="<html>Bad Gateway</html>")
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.parametrize(
+        "bad_response_factory", ["non_json_response", "malformed_flag_response"]
+    )
+    @respx.mock
+    async def test_unparseable_response_keeps_existing_definitions(
+        self, use_async, bad_response_factory, caplog
+    ):
+        bad_response = getattr(self, bad_response_factory)()
+        respx.get("https://api.mixpanel.com/flags/definitions").mock(
+            side_effect=[create_flags_response([create_test_flag()]), bad_response]
+        )
+
+        await self.fetch_definitions(use_async)
+        await self.fetch_definitions(use_async)
+
+        assert "Failed to parse flag definitions" in caplog.text
+        assert self._flags.are_flags_ready() is True
+        result = self._flags.get_variant_value(TEST_FLAG_KEY, "fallback", USER_CONTEXT)
+        assert result != "fallback"
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @respx.mock
+    async def test_valid_empty_response_clears_existing_definitions(self, use_async):
+        respx.get("https://api.mixpanel.com/flags/definitions").mock(
+            side_effect=[
+                create_flags_response([create_test_flag()]),
+                create_flags_response([]),
+            ]
+        )
+
+        await self.fetch_definitions(use_async)
+        await self.fetch_definitions(use_async)
+
+        result = self._flags.get_variant_value(TEST_FLAG_KEY, "fallback", USER_CONTEXT)
+        assert result == "fallback"
+
+    @pytest.mark.parametrize("use_async", [False, True])
+    @pytest.mark.parametrize(
+        "bad_response_factory", ["non_json_response", "malformed_flag_response"]
+    )
+    @respx.mock
+    async def test_are_flags_ready_false_until_first_parseable_response(
+        self, use_async, bad_response_factory
+    ):
+        bad_response = getattr(self, bad_response_factory)()
+        respx.get("https://api.mixpanel.com/flags/definitions").mock(
+            side_effect=[bad_response, create_flags_response([create_test_flag()])]
+        )
+
+        await self.fetch_definitions(use_async)
+        assert self._flags.are_flags_ready() is False
+
+        await self.fetch_definitions(use_async)
+        assert self._flags.are_flags_ready() is True
+
     @respx.mock
     async def test_is_enabled_returns_false_for_nonexistent_flag(self):
         await self.setup_flags([])

@@ -574,6 +574,7 @@ class LocalFeatureFlagsProvider:
                 flags[flag.key] = flag
         except Exception:
             logger.exception("Failed to parse flag definitions")
+            return
 
         self._flag_definitions = flags
         self._are_flags_ready = True
