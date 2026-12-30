@@ -1476,5 +1476,6 @@ class BufferedConsumer:
                 mp_e.message = batch_json
                 mp_e.endpoint = endpoint
                 raise mp_e from orig_e
-            buf = buf[self._max_size :]
-        self._buffers[endpoint] = buf
+            # Drop only what was delivered, so a failure on a later batch
+            # doesn't cause this one to be sent again on the next flush.
+            del buf[: len(batch)]

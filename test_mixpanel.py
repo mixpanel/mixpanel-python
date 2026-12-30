@@ -3256,6 +3256,29 @@ class TestBufferedConsumer:
             assert excinfo.value.message == f"[{broken_json}]"
             assert excinfo.value.endpoint == "events"
 
+    def test_flush_does_not_resend_delivered_batches_after_failure(self):
+        consumer = mixpanel.BufferedConsumer(2)
+        consumer._buffers["events"] = ['"a"', '"b"', '"c"', '"d"']
+        calls = []
+
+        def send(*_args, **_kwargs):
+            calls.append(json.loads(_args[1]))
+            if len(calls) == 2:
+                raise mixpanel.MixpanelException("server unreachable")
+
+        consumer._consumer.send = send
+        with pytest.raises(mixpanel.MixpanelException):
+            consumer.flush()
+        assert calls == [["a", "b"], ["c", "d"]]
+
+        # The first batch was delivered, so only the failed one is retried.
+        del calls[:]
+        consumer._consumer.send = lambda *args, **_kwargs: calls.append(
+            json.loads(args[1])
+        )
+        consumer.flush()
+        assert calls == [["c", "d"]]
+
     def test_send_remembers_api_key(self):
         self.consumer.send("imports", '"Event"', api_key="MY_API_KEY")
         assert len(self.log) == 0
