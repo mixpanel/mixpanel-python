@@ -1415,6 +1415,8 @@ class BufferedConsumer:
             "groups": [],
             "imports": [],
         }
+        if max_size < 1:
+            raise ValueError("max_size must be at least 1")
         self._max_size = min(50, max_size)
         self._api_key = None
         self._api_secret = None
