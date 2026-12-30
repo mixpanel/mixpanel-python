@@ -3256,6 +3256,11 @@ class TestBufferedConsumer:
             assert excinfo.value.message == f"[{broken_json}]"
             assert excinfo.value.endpoint == "events"
 
+    def test_max_size_must_be_positive(self):
+        for bad_size in (0, -1):
+            with pytest.raises(ValueError):
+                mixpanel.BufferedConsumer(bad_size)
+
     def test_send_remembers_api_key(self):
         self.consumer.send("imports", '"Event"', api_key="MY_API_KEY")
         assert len(self.log) == 0
